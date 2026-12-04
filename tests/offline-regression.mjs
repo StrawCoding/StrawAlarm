@@ -4,9 +4,10 @@ import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize, resolve } from 'node:path'
 import { chromium } from '@playwright/test'
 
-const outputDir = resolve('.output/public')
-const port = 4179
+const outputDir = resolve(process.env.PWA_TEST_OUTPUT_DIR ?? '.output/public')
+const port = Number(process.env.PWA_TEST_PORT ?? 4179)
 const origin = `http://127.0.0.1:${port}`
+const expectPayload = process.env.PWA_EXPECT_PAYLOAD !== 'false'
 const mimeTypes = {
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
@@ -65,14 +66,16 @@ try {
 
   const swPath = join(outputDir, 'sw.js')
   const swSource = await readFile(swPath, 'utf8')
-  assert.match(swSource, /url:`_payload\.json`,revision:/, 'Nuxt payload must be in Workbox precache manifest')
-  assert.match(swSource, /ignoreURLParametersMatching:\[\/\^_b\$\/\]/, 'Workbox must ignore only Nuxt _b build query')
+  if (expectPayload) {
+    assert.match(swSource, /url:`_payload\.json`,revision:/, 'Nuxt payload must be in Workbox precache manifest')
+    assert.match(swSource, /ignoreURLParametersMatching:\[\/\^_b\$\/\]/, 'Workbox must ignore only Nuxt _b build query')
+  }
 
   await page.goto(origin, { waitUntil: 'networkidle' })
-  await page.evaluate(async () => {
-    await navigator.serviceWorker.register('/sw.js')
-    await navigator.serviceWorker.ready
-  })
+  await page.waitForFunction(async () => {
+    const registrations = await navigator.serviceWorker.getRegistrations()
+    return registrations.some((registration) => registration.active?.scriptURL.endsWith('/sw.js'))
+  }, null, { timeout: 15000 })
   await page.reload({ waitUntil: 'networkidle' })
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), null, { timeout: 15000 })
   await page.evaluate(async () => {
@@ -94,10 +97,14 @@ try {
   assert.ok(await page.getByText('安全驗證中', { exact: true }).isVisible())
   assert.ok(await page.getByText(/不會建立、修改或刪除任何鬧鐘/).isVisible())
   assert.equal(await page.getByRole('button', { name: '尚未啟用' }).isDisabled(), true)
-  assert.ok(payloadResponse, 'Offline reload must request the Nuxt payload')
-  assert.match(payloadResponse.url(), /\/_payload\.json\?_b=[^&]+(?:&|$)/, 'Payload request must use documented _b build query')
-  assert.equal(payloadResponse.status(), 200, 'Payload must be returned successfully while offline')
-  assert.equal(payloadResponse.fromServiceWorker(), true, 'Payload query response must come from the Service Worker precache')
+  if (expectPayload) {
+    assert.ok(payloadResponse, 'Offline reload must request the Nuxt payload')
+    assert.match(payloadResponse.url(), /\/_payload\.json\?_b=[^&]+(?:&|$)/, 'Payload request must use documented _b build query')
+    assert.equal(payloadResponse.status(), 200, 'Payload must be returned successfully while offline')
+    assert.equal(payloadResponse.fromServiceWorker(), true, 'Payload query response must come from the Service Worker precache')
+  } else {
+    assert.equal(payloadResponse, undefined, 'Payload-disabled variant must not request an extracted payload')
+  }
   assert.deepEqual(errors, { console: [], page: [], request: [], serviceWorker: [] }, 'Browser and Service Worker error collections must be empty')
 
   console.log(JSON.stringify({
@@ -106,9 +113,9 @@ try {
     browser: browser.version(),
     serviceWorkerControlled: true,
     httpCacheClearedBeforeOfflineReload: true,
-    payloadUrl: payloadResponse.url(),
-    payloadStatus: payloadResponse.status(),
-    payloadFromServiceWorker: payloadResponse.fromServiceWorker(),
+    payloadUrl: payloadResponse?.url() ?? null,
+    payloadStatus: payloadResponse?.status() ?? null,
+    payloadFromServiceWorker: payloadResponse?.fromServiceWorker() ?? null,
     visibleChecks: ['title', 'main', 'h1', 'safety heading and text', 'disabled alarm control'],
     errors,
   }, null, 2))

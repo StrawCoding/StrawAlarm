@@ -4,42 +4,54 @@
 
 ## M1 離線 payload 修復回歸（2026-12-05）
 
-### 可重現命令
+### Track A toolchain 與可重現命令
 
-在此 repo worktree 根目錄執行（以下命令適用於此 Kanban worktree 共用主 checkout 的既有 `node_modules`；不安裝或變更依賴）：
+本次驗證使用 Node `v26.12.1`、npm `12.2.2`（`.nvmrc`、`packageManager` 與 exact `engines` 已釘選）；lockfile 中 Nuxt 為 `4.7.1`，其 Node engine 為 `^22.22.3 || ^24.15.0 || >=26.0.0`。本 worktree 執行 `npm ci` exit 0，`node_modules` 為非 symlink；npm 明確警告 `esbuild@0.28.2` install script 未列入 `allowScripts` 而被阻擋，本次未批准／放寬該政策。npm ci 未改寫 `package-lock.json`。
 
 ```sh
+npm ci
 npm run typecheck
 npm run build
 npm run test:offline
+TMP_ROOT="$(node -p 'require("node:os").tmpdir()')"
+node tests/build-config-variant.mjs build-b "$TMP_ROOT/strawalarm-variant-build-b"
+PWA_BUILD_B="$TMP_ROOT/strawalarm-variant-build-b/.output/public" npm run test:offline:lifecycle
 ```
 
-`npm run build` 產生 `.output/public` 靜態站及 Workbox `generateSW` worker；`npm run test:offline` 使用專案既有 `@playwright/test`／Chromium，啟動本機靜態檔案伺服器並以 390×844 viewport 驗證。測試首次載入後明確註冊產生的 `/sw.js`、等待 worker active、重新載入以確認 controller，接著透過 CDP 清除 browser HTTP cache、切換 offline 並 reload。回歸只記錄並斷言該次 offline reload 期間收到的 payload response；之前載入階段的 payload 不會被當作證據。
+`npm run build` 產生 `.output/public` 靜態站及 Workbox `generateSW` worker。Playwright acceptance 依賴產品注入的自動 SW 註冊，不手動呼叫 `navigator.serviceWorker.register()`；所有 browser console、page、request、Service Worker error 都是嚴格零錯誤 gate。
 
 ### 驗證結果
 
-- `npm run typecheck` — PASS（exit 0）。
-- `npm run build` — PASS（exit 0）；Nuxt 4.7.1、Vite 8.4.1、Chromium 回歸測試 159.0.8154.6；Workbox `generateSW` precache 14 entries，包含 `_payload.json`。
-- 冷 HTTP cache 且 offline reload — PASS：文件中的 `/_payload.json?_b=<build-id>` 回應 200，Playwright `response.fromServiceWorker()` 為 true；因此驗證到的是 Workbox precache，而非 browser HTTP cache 或網路回應。
-- 頁面標題、`main`、主標題、安全提示及 disabled「尚未啟用」按鈕均通過；console、pageerror、requestfailed、CDP ServiceWorker workerErrorReported 均為 0。
-- Worker 使用 `ignoreURLParametersMatching: [/^_b$/]`；測試亦檢查生成的 `sw.js` payload precache entry 與精確 `_b` matcher，沒有忽略其他 query 參數。
-- 測試 harness 明確註冊 `sw.js` 以使 SW/controller 狀態可重複；此項不是對應用程式自動註冊 UX 的獨立驗證。
+- `npm ci` — PASS，exit 0，added 524 packages; lockfile unchanged. 安裝腳本安全政策阻擋 esbuild postinstall（見上方），不可解讀為該 install script 已執行。
+- `npm run typecheck` — PASS，exit 0。
+- `npm run build` — PASS，exit 0；Nuxt 4.7.1、Vite 8.4.1；Workbox precache 14 entries，含 `_payload.json`。
+- Chromium 159.0.8154.6、390×844：首次線上開啟自動註冊 SW、active/activate/controller 均確認。清除 HTTP cache 後離線重載，`/_payload.json?_b=<build-id>` 回應 200 且 `fromServiceWorker=true`；頁面安全文案及 disabled control 通過，四類錯誤均為空。
+- 使用相同 persistent profile 關閉再開瀏覽器、離線 cold-start 並導覽 `/unknown-route`：SW navigation fallback 顯示首頁內容；IndexedDB 測試資料 reload/offline/更新過程保留。此僅是隔離的 `strawalarm-lifecycle-fixture` browser storage fixture，不代表 Dexie 或產品資料持久化。
+- 真正重新 build 的 A/B（B 為隔離副本、改變 theme-color config 後生成）：updatefound 安裝 B 並成為 waiting worker；assertion 確認操作者看不到 update prompt、document 未 reload、A active/controller 保持不變。關閉最後一個 A client 後重開，B activate，離線載入已驗證 B 的 theme-color，並確認 A-only precache entries 被清除、B entries 已加入。此是 M1 gap，沒有新增產品 UX；等待期間使用者沒有提示且不會自動 reload。
+- 同一 acceptance 回歸在 `ssr: false` 與 `experimental.payloadExtraction: false` 變體均通過頁面、安全操作、離線 shell 及零錯誤檢查；兩者均沒有抽離 `_payload.json`，因此 payload-specific assertion 不適用。
 
-### Clean archive／共享依賴驗證與限制
+### Nuxt 設定變體比較（不預設為修復）
 
-本次從精確基線 `82c619e6ae9952f02cff273f624a7b44b9fcc763` 建立乾淨 git archive，再將其 `node_modules` symlink 指向 repo 共用依賴目錄，執行 `npm run build`：PASS（exit 0，Nuxt 4.7.1，Workbox 14 entries）。因此本次無法重現審計所報 `#internal/nuxt/paths` 由 `node_modules/.cache/nuxt/.nuxt/dist/server/server.mjs` 解析失敗；此結果不支持修改產品設定或放寬 build 錯誤。該測試不是隔離依賴的 clean install：受「不安裝依賴／不改 lockfile」限制，沒有在獨立 node_modules 中執行安裝與建置。故原先錯誤的確切觸發狀態尚未確認；共享的 `node_modules/.cache/nuxt` 可能受既有生成快取狀態影響，但目前沒有證據可將其定為確切根因。
-
-重跑共享依賴 archive 檢查可用：
+在隔離臨時副本生成變體（使用已驗證 repo install，輸出各自獨立；不改 repo 設定）：
 
 ```sh
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-SHARED_NODE_MODULES="$(cd "$REPO_ROOT/../../node_modules" && pwd -P)"
-BASE=82c619e6ae9952f02cff273f624a7b44b9fcc763
-CLEAN="$(mktemp -d "${TMPDIR:-/tmp}/strawalarm-clean-build.XXXXXX")"
-git -C "$REPO_ROOT" archive "$BASE" | tar -x -C "$CLEAN"
-ln -s "$SHARED_NODE_MODULES" "$CLEAN/node_modules"
-(cd "$CLEAN" && npm run build)
+TMP_ROOT="$(node -p 'require("node:os").tmpdir()')"
+node tests/build-config-variant.mjs ssr-off "$TMP_ROOT/strawalarm-variant-ssr-off"
+PWA_TEST_OUTPUT_DIR="$TMP_ROOT/strawalarm-variant-ssr-off/.output/public" PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4191 npm run test:offline
+PWA_BUILD_A="$TMP_ROOT/strawalarm-variant-ssr-off/.output/public" PWA_BUILD_B=.output/public PWA_BUILD_B_THEME_COLOR='#172018' PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4192 npm run test:offline:lifecycle
+
+node tests/build-config-variant.mjs payload-off "$TMP_ROOT/strawalarm-variant-payload-off"
+PWA_TEST_OUTPUT_DIR="$TMP_ROOT/strawalarm-variant-payload-off/.output/public" PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4193 npm run test:offline
+PWA_BUILD_A="$TMP_ROOT/strawalarm-variant-payload-off/.output/public" PWA_BUILD_B=.output/public PWA_BUILD_B_THEME_COLOR='#172018' PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4194 npm run test:offline:lifecycle
 ```
+
+觀察：baseline `index.html` 約 3,422 bytes，SSR 主標題可在原始 HTML 讀取，另有 `_payload.json`，Workbox 14 entries。`ssr:false` 變體 HTML 約 899 bytes、初始 HTML 無主標題／無 payload、輸出約 10 files / precache 13 entries；Nuxt hydration 後離線仍顯示 UI，但 SEO/無 JS 初始呈現退化，並有 Nuxt 提示未 prerender HTML。`payloadExtraction:false` HTML 約 3,239 bytes，初始主標題保留，但沒有 `_payload.json`、precache 13 entries，build 出現 `NUXT_B7015` full-static payload extraction disabled 警告。兩變體測試未顯示它們是修復既有 query cache bug 的必要條件；依 no-regression 不採用任一設定，保留精確 `^_b$` query matcher。
+
+### Clean install 與歷史 archive 限制
+
+Track A 在本 task worktree（精確 HEAD `7e51e392a761972717506ec05d800f8121a522a2`）執行獨立 `npm ci`，使用非 symlink `node_modules`；同一安裝上 typecheck、static build、baseline offline 與 lifecycle 測試通過，lockfile hash 前後一致。安裝時 esbuild postinstall 依現有 npm `allowScripts` 安全政策被阻擋，詳見 toolchain 結果；沒有降低安全限制。此 clean install 沒重現之前對 shared Nuxt cache 的 `#internal/nuxt/paths` 錯誤；原錯誤觸發條件仍未知，不宣稱已找出其根因。
+
+下列是前一 remediation 階段的歷史 archive 測試（基線 `82c619e6ae9952f02cff273f624a7b44b9fcc763`、symlink 共用依賴），不是本 Track A clean-install 證據：當時 archive build PASS，但不能排除共用 `node_modules/.cache/nuxt` 影響。
 
 ## M1 初始 PWA shell 驗證
 
