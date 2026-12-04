@@ -35,6 +35,9 @@ export default defineNuxtConfig({
       globIgnores: ['200.html', '404.html'],
       navigateFallback: '/',
       cleanupOutdatedCaches: true,
+      // Nuxt's static payload is precached without its build-only `_b` query.
+      // Ignore only that documented cache-busting parameter during lookup.
+      ignoreURLParametersMatching: [/^_b$/],
     },
     devOptions: { enabled: false },
   },
