@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { extname, join, normalize, resolve } from 'node:path'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { chromium } from '@playwright/test'
 
 const dirA = resolve(process.env.PWA_BUILD_A ?? '.output/public')
@@ -17,23 +17,57 @@ const errors = { console: [], page: [], request: [], serviceWorker: [] }
 const server = createServer(async (request, response) => {
   try {
     const pathname = decodeURIComponent(new URL(request.url, origin).pathname)
-    const relative = normalize(pathname).replace(/^[/\\]+/, '')
-    let file = join(activeDir, relative || 'index.html')
-    try { if (!(await stat(file)).isFile()) throw new Error('not file') }
-    catch { if (request.method === 'GET' && request.headers.accept?.includes('text/html')) file = join(activeDir, 'index.html'); else throw new Error('missing') }
-    response.writeHead(200, { 'content-type': mime[extname(file)] ?? 'application/octet-stream' })
-    response.end(await readFile(file))
+    const root = await realpath(activeDir)
+    const requestPath = pathname === '/' ? '/index.html' : pathname
+    const requested = resolve(root, `.${requestPath.startsWith('/') ? requestPath : `/${requestPath}`}`)
+    let file
+    try {
+      file = await realpath(requested)
+      const fromRoot = relative(root, file)
+      if (fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) throw new Error('path escapes build root')
+      if (!(await stat(file)).isFile()) throw new Error('not file')
+    } catch {
+      if (request.method === 'GET' && request.headers.accept?.includes('text/html')) file = join(root, 'index.html')
+      else throw new Error('missing or outside build root')
+    }
+    const realFile = await realpath(file)
+    const fromRoot = relative(root, realFile)
+    if (fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) throw new Error('path escapes build root')
+    response.writeHead(200, { 'content-type': mime[extname(realFile)] ?? 'application/octet-stream' })
+    response.end(await readFile(realFile))
   } catch { response.writeHead(404).end('Not found') }
 })
 let context
 let profile
 let browser
+let pathProbeRoot
+let pathSecurityProbe
 try {
   assert.notEqual(dirA, dirB, 'A and B must be separately generated builds')
   const swA = await readFile(join(dirA, 'sw.js'), 'utf8')
   const swB = await readFile(join(dirB, 'sw.js'), 'utf8')
   assert.notEqual(swA, swB, 'Build A and B must have different Service Worker artifacts')
   await new Promise((resolveListen, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolveListen) })
+  pathProbeRoot = await mkdtemp(join(tmpdir(), 'strawalarm-path-probe-'))
+  const pathProbeBuild = join(pathProbeRoot, 'build')
+  const pathProbeSentinel = 'harmless-path-containment-sentinel'
+  await mkdir(pathProbeBuild)
+  await writeFile(join(pathProbeRoot, 'sentinel.txt'), pathProbeSentinel)
+  await symlink(join('..', 'sentinel.txt'), join(pathProbeBuild, 'escape.txt'))
+  activeDir = pathProbeBuild
+  const traversalResponse = await fetch(`${origin}/..%2fsentinel.txt`)
+  const traversalBody = await traversalResponse.text()
+  const symlinkResponse = await fetch(`${origin}/escape.txt`)
+  const symlinkBody = await symlinkResponse.text()
+  pathSecurityProbe = {
+    traversalStatus: traversalResponse.status,
+    symlinkStatus: symlinkResponse.status,
+    sentinelServed: traversalBody === pathProbeSentinel || symlinkBody === pathProbeSentinel,
+  }
+  assert.equal(pathSecurityProbe.sentinelServed, false, 'sentinel bytes must never be served')
+  activeDir = dirA
+  await rm(pathProbeRoot, { recursive: true, force: true })
+  pathProbeRoot = undefined
   profile = await mkdtemp(join(tmpdir(), 'strawalarm-pwa-profile-'))
   context = await chromium.launchPersistentContext(profile, { headless: true, viewport: { width: 390, height: 844 }, serviceWorkers: 'allow' })
   const page = context.pages()[0] ?? await context.newPage()
@@ -184,7 +218,7 @@ try {
   })
   assert.equal(storedAfterUpdate, 'retained-value')
   assert.deepEqual(errors, { console: [], page: [], request: [], serviceWorker: [] })
-  console.log(JSON.stringify({ result: 'PASS', registrationState, cleanPersistentOfflineColdStart: true, offlineNavigationFallback: `${origin}/unknown-route`, payload: offlinePayload, fixturePersistence: { offlineColdStart: stored, offlineReload: storedAfterOfflineReload, afterUpdate: storedAfterUpdate, scope: 'isolated browser fixture only; not Dexie/product data' }, buildAServiceWorkerBytes: swA.length, buildBServiceWorkerBytes: swB.length, updateObservation, updateActivation: afterActivation.active, removedCacheEntries, addedCacheEntries, servedBuildBThemeColor, errors }, null, 2))
+  console.log(JSON.stringify({ result: 'PASS', pathSecurityProbe, registrationState, cleanPersistentOfflineColdStart: true, offlineNavigationFallback: `${origin}/unknown-route`, payload: offlinePayload, fixturePersistence: { offlineColdStart: stored, offlineReload: storedAfterOfflineReload, afterUpdate: storedAfterUpdate, scope: 'isolated browser fixture only; not Dexie/product data' }, buildAServiceWorkerBytes: swA.length, buildBServiceWorkerBytes: swB.length, updateObservation, updateActivation: afterActivation.active, removedCacheEntries, addedCacheEntries, servedBuildBThemeColor, errors }, null, 2))
 } catch (error) {
   console.error(JSON.stringify({ result: 'FAIL', message: error.message, errors }, null, 2))
   process.exitCode = 1
@@ -193,4 +227,5 @@ try {
   if (browser) await browser.close().catch(() => {})
   await new Promise(resolveClose => server.close(resolveClose))
   if (profile) await rm(profile, { recursive: true, force: true })
+  if (pathProbeRoot) await rm(pathProbeRoot, { recursive: true, force: true })
 }

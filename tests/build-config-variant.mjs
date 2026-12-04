@@ -19,19 +19,27 @@ const safeTempRoot = resolve(tmpdir())
 if (dirname(destination) !== safeTempRoot || !/^strawalarm-variant-[a-z0-9-]+$/.test(basename(destination))) {
   throw new Error(`Refusing unsafe destination; use a direct child of ${safeTempRoot} named strawalarm-variant-<label>`)
 }
-await rm(destination, { recursive: true, force: true })
-await mkdir(destination, { recursive: true })
-for (const entry of ['app', 'assets', 'components', 'pages', 'public', 'server', 'shared', 'package.json', 'package-lock.json', 'nuxt.config.ts', 'tsconfig.json']) {
-  try { await cp(resolve(root, entry), resolve(destination, entry), { recursive: true }) }
-  catch (error) { if (error.code !== 'ENOENT') throw error }
+let ownsDestination = false
+try {
+  await mkdir(destination, { recursive: false })
+  ownsDestination = true
+  for (const entry of ['app', 'assets', 'components', 'pages', 'public', 'server', 'shared', 'package.json', 'package-lock.json', 'nuxt.config.ts', 'tsconfig.json']) {
+    try { await cp(resolve(root, entry), resolve(destination, entry), { recursive: true }) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
+  }
+  await symlink(resolve(root, 'node_modules'), resolve(destination, 'node_modules'), 'dir')
+  const configPath = resolve(destination, 'nuxt.config.ts')
+  const original = await readFile(configPath, 'utf8')
+  const edited = edits[variant](original)
+  if (edited === original) throw new Error(`Variant ${variant} did not modify the expected Nuxt config token`)
+  await writeFile(configPath, edited)
+  const result = spawnSync('npm', ['run', 'build'], { cwd: destination, stdio: 'inherit' })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`Variant build failed with status ${result.status ?? 'unknown'}`)
+  console.log(JSON.stringify({ variant, project: destination, publicOutput: resolve(destination, '.output/public') }, null, 2))
+} catch (error) {
+  if (ownsDestination && dirname(destination) === safeTempRoot && /^strawalarm-variant-[a-z0-9-]+$/.test(basename(destination))) {
+    await rm(destination, { recursive: true, force: true })
+  }
+  throw error
 }
-await symlink(resolve(root, 'node_modules'), resolve(destination, 'node_modules'), 'dir')
-const configPath = resolve(destination, 'nuxt.config.ts')
-const original = await readFile(configPath, 'utf8')
-const edited = edits[variant](original)
-if (edited === original) throw new Error(`Variant ${variant} did not modify the expected Nuxt config token`)
-await writeFile(configPath, edited)
-const result = spawnSync('npm', ['run', 'build'], { cwd: destination, stdio: 'inherit' })
-if (result.error) throw result.error
-if (result.status !== 0) process.exit(result.status ?? 1)
-console.log(JSON.stringify({ variant, project: destination, publicOutput: resolve(destination, '.output/public') }, null, 2))

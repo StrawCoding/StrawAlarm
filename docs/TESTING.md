@@ -9,13 +9,22 @@
 本次驗證使用 Node `v26.12.1`、npm `12.2.2`（`.nvmrc`、`packageManager` 與 exact `engines` 已釘選）；lockfile 中 Nuxt 為 `4.7.1`，其 Node engine 為 `^22.22.3 || ^24.15.0 || >=26.0.0`。本 worktree 執行 `npm ci` exit 0，`node_modules` 為非 symlink；npm 明確警告 `esbuild@0.28.2` install script 未列入 `allowScripts` 而被阻擋，本次未批准／放寬該政策。npm ci 未改寫 `package-lock.json`。
 
 ```sh
+set -euo pipefail
+# 可攜預設使用 OS temp；此 Hermes 執行環境可明確覆寫至自己的 scratch。
+export TMPDIR="${TMPDIR:-$(node -p 'require("node:os").tmpdir()')}"
+# Hermes 驗證環境可用此安全覆寫；不要將此主機路徑寫入 app/runtime 設定。
+# export TMPDIR="$HOME/.hermes/cache/scratch"
 npm ci
 npm run typecheck
 npm run build
 npm run test:offline
-TMP_ROOT="$(node -p 'require("node:os").tmpdir()')"
-node tests/build-config-variant.mjs build-b "$TMP_ROOT/strawalarm-variant-build-b"
-PWA_BUILD_B="$TMP_ROOT/strawalarm-variant-build-b/.output/public" npm run test:offline:lifecycle
+
+# Builder 以 mkdir(recursive:false) 原子建立全新目錄；重跑必須產生新名稱，禁止重用/清除既有目錄。
+VARIANT_DIR="$(node -p 'require("node:os").tmpdir() + "/strawalarm-variant-build-b-" + require("node:crypto").randomUUID().replaceAll("-", "")')"
+VARIANT_LOG="$(mktemp "${TMPDIR%/}/strawalarm-variant-log.XXXXXX")"
+node tests/build-config-variant.mjs build-b "$VARIANT_DIR" 2>&1 | tee "$VARIANT_LOG"
+BUILD_B_PUBLIC="$(node -e 'const fs=require("node:fs"); const s=fs.readFileSync(process.argv[1],"utf8"); const m=s.match(/"publicOutput": "([^"]+)"/); if(!m) process.exit(1); process.stdout.write(m[1])' "$VARIANT_LOG")"
+PWA_BUILD_B="$BUILD_B_PUBLIC" npm run test:offline:lifecycle
 ```
 
 `npm run build` 產生 `.output/public` 靜態站及 Workbox `generateSW` worker。Playwright acceptance 依賴產品注入的自動 SW 註冊，不手動呼叫 `navigator.serviceWorker.register()`；所有 browser console、page、request、Service Worker error 都是嚴格零錯誤 gate。
@@ -35,17 +44,42 @@ PWA_BUILD_B="$TMP_ROOT/strawalarm-variant-build-b/.output/public" npm run test:o
 在隔離臨時副本生成變體（使用已驗證 repo install，輸出各自獨立；不改 repo 設定）：
 
 ```sh
-TMP_ROOT="$(node -p 'require("node:os").tmpdir()')"
-node tests/build-config-variant.mjs ssr-off "$TMP_ROOT/strawalarm-variant-ssr-off"
-PWA_TEST_OUTPUT_DIR="$TMP_ROOT/strawalarm-variant-ssr-off/.output/public" PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4191 npm run test:offline
-PWA_BUILD_A="$TMP_ROOT/strawalarm-variant-ssr-off/.output/public" PWA_BUILD_B=.output/public PWA_BUILD_B_THEME_COLOR='#172018' PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4192 npm run test:offline:lifecycle
+set -euo pipefail
+export TMPDIR="${TMPDIR:-$(node -p 'require("node:os").tmpdir()')}"
+# Hermes 驗證環境可以此覆寫；僅為測試 temp，不是產品設定。
+# export TMPDIR="$HOME/.hermes/cache/scratch"
 
-node tests/build-config-variant.mjs payload-off "$TMP_ROOT/strawalarm-variant-payload-off"
-PWA_TEST_OUTPUT_DIR="$TMP_ROOT/strawalarm-variant-payload-off/.output/public" PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4193 npm run test:offline
-PWA_BUILD_A="$TMP_ROOT/strawalarm-variant-payload-off/.output/public" PWA_BUILD_B=.output/public PWA_BUILD_B_THEME_COLOR='#172018' PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4194 npm run test:offline:lifecycle
+build_variant() {
+  variant="$1"
+  label="$2"
+  variant_dir="${TMPDIR%/}/strawalarm-variant-${label}-$(node -p 'require("node:crypto").randomUUID().replaceAll("-", "")')"
+  variant_log="$(mktemp "${TMPDIR%/}/strawalarm-variant-log.XXXXXX")"
+  node tests/build-config-variant.mjs "$variant" "$variant_dir" 2>&1 | tee "$variant_log" >&2
+  node -e 'const fs=require("node:fs"); const s=fs.readFileSync(process.argv[1],"utf8"); const m=s.match(/"publicOutput": "([^"]+)"/); if(!m) process.exit(1); process.stdout.write(m[1])' "$variant_log"
+}
+
+BUILD_B_PUBLIC="$(build_variant build-b build-b)"
+PWA_BUILD_A=.output/public PWA_BUILD_B="$BUILD_B_PUBLIC" npm run test:offline:lifecycle
+
+SSR_PUBLIC="$(build_variant ssr-off ssr-off)"
+PWA_TEST_OUTPUT_DIR="$SSR_PUBLIC" PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4191 npm run test:offline
+PWA_BUILD_A="$SSR_PUBLIC" PWA_BUILD_B="$BUILD_B_PUBLIC" PWA_BUILD_B_THEME_COLOR='#172019' PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4192 npm run test:offline:lifecycle
+
+PAYLOAD_PUBLIC="$(build_variant payload-off payload-off)"
+PWA_TEST_OUTPUT_DIR="$PAYLOAD_PUBLIC" PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4193 npm run test:offline
+PWA_BUILD_A="$PAYLOAD_PUBLIC" PWA_BUILD_B="$BUILD_B_PUBLIC" PWA_BUILD_B_THEME_COLOR='#172019' PWA_EXPECT_PAYLOAD=false PWA_TEST_PORT=4194 npm run test:offline:lifecycle
 ```
 
-觀察：baseline `index.html` 約 3,422 bytes，SSR 主標題可在原始 HTML 讀取，另有 `_payload.json`，Workbox 14 entries。`ssr:false` 變體 HTML 約 899 bytes、初始 HTML 無主標題／無 payload、輸出約 10 files / precache 13 entries；Nuxt hydration 後離線仍顯示 UI，但 SEO/無 JS 初始呈現退化，並有 Nuxt 提示未 prerender HTML。`payloadExtraction:false` HTML 約 3,239 bytes，初始主標題保留，但沒有 `_payload.json`、precache 13 entries，build 出現 `NUXT_B7015` full-static payload extraction disabled 警告。兩變體測試未顯示它們是修復既有 query cache bug 的必要條件；依 no-regression 不採用任一設定，保留精確 `^_b$` query matcher。
+每次變體都以新的隨機直接子目錄作為 caller-owned 目的地；builder 用非遞迴 `mkdir` 原子取得所有權，拒絕已存在路徑，成功後保留完整輸出供後續測試，不會先刪除重跑目錄。日誌中的 JSON `publicOutput` 會被擷取並直接傳給後續測試。不要使用固定名稱、`rm -rf` 或把既有目錄交給 builder。
+
+觀察比較（基於實際生成輸出）：baseline `index.html` 約 3,422 bytes，SSR 主標題可在原始 HTML 讀取，另有 `_payload.json`，Workbox 14 entries。`ssr:false` 變體 HTML 約 899 bytes、初始 HTML 無主標題／無 payload、輸出約 10 files / precache 13 entries；Nuxt hydration 後離線仍顯示 UI，但 SEO/無 JS 初始呈現退化，並有 Nuxt 提示未 prerender HTML。`payloadExtraction:false` HTML 約 3,239 bytes，初始主標題保留，但沒有 `_payload.json`、precache 13 entries，build 出現 `NUXT_B7015` full-static payload extraction disabled 警告。兩變體測試未顯示它們是修復既有 query cache bug 的必要條件；依 no-regression 不採用任一設定，保留精確 `^_b$` query matcher。
+
+### Test harness 安全性修復（2026-12-05）
+
+- `tests/harness-security.mjs` 先行 RED：舊 builder 對含 caller-owned sentinel 的既存 destination 回傳非零，但 sentinel 已被刪除（斷言失敗：實際讀取 `null`，預期 `caller-owned-data-must-survive`）。修復後 targeted GREEN：目的地存在時由原子 `mkdir(..., recursive:false)` 回報 `EEXIST`，目錄內容保留。
+- `tests/offline-lifecycle.mjs` 先行 RED：於專用 temp root 放置 harmless sentinel，served build 子目錄內建立指向 sibling sentinel 的 symlink；舊 static server 回傳 sentinel bytes，並以 `static server must reject symlink escapes outside the build root` 失敗。修復後 RED/GREEN 對照成為 traversal 404、symlink 404，`sentinelServed=false`。
+- lifecycle handler 先 resolve/realpath 候選檔，再用 `relative()` 驗證實際檔案位於 real build root，並對 fallback 的 `index.html` 再驗證。測試不讀取任意 host 檔案。
+- Chromium `159.0.8154.6`：baseline、`ssr:false`、`payloadExtraction:false` lifecycle 各自使用真實 Build B 驗證成功；各項 console/page/request/Service Worker error 集合全空。Build B 仍保留於其唯一 temp destination，未在成功後清除。
 
 ### Clean install 與歷史 archive 限制
 
