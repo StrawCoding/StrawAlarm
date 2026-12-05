@@ -1,5 +1,6 @@
 {
   "name": "strawalarm",
+  "version": "0.1.0-preview.2",
   "type": "module",
   "private": true,
   "packageManager": "npm@12.2.2",
@@ -15,7 +16,8 @@
     "postinstall": "nuxt prepare",
     "typecheck": "nuxt typecheck",
     "test:offline": "node tests/offline-regression.mjs",
-    "test:offline:lifecycle": "node tests/offline-lifecycle.mjs"
+    "test:offline:lifecycle": "node tests/offline-lifecycle.mjs",
+    "test:a11y": "node tests/a11y.mjs && node tests/pwa-shell.mjs"
   },
   "dependencies": {
     "dexie": "^4.4.7",
@@ -25,6 +27,7 @@
     "vue-router": "^5.5.3"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@pinia/nuxt": "^1.0.3",
     "@playwright/test": "^1.65.2",
     "@tailwindcss/vite": "^4.3.5",

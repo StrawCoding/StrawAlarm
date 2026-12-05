@@ -2,6 +2,42 @@
 
 日期：2026-12-04（本機建置）
 
+## M1 R2：無障礙、主題與 PWA 殼層（0.1.0-preview.2）
+
+本節是 R2 的可重現命令與預期輸出摘要。執行結果、原始 stdout/stderr 尾段及 NOT_TESTED 清單記錄在獨立 HTML 驗收報告中（不進入 repo）。
+
+### 命令
+
+```sh
+npm ci                      # esbuild postinstall 仍被 npm allowScripts 阻擋，屬預期，不需要
+npm run typecheck           # nuxt typecheck
+npm run build               # nuxt generate + Workbox generateSW
+npm run test:offline        # M1 離線 payload 回歸（斷言未放寬）
+# 全新 build-B 變體：目的地必須是 $TMPDIR 下尚不存在的 strawalarm-variant-<label>
+VARIANT_DIR="$(node -p 'require("node:os").tmpdir() + "/strawalarm-variant-build-b-" + require("node:crypto").randomUUID().replaceAll("-", "")')"
+node tests/build-config-variant.mjs build-b "$VARIANT_DIR"   # 輸出 JSON 含 publicOutput
+PWA_BUILD_B="$VARIANT_DIR/.output/public" npm run test:offline:lifecycle
+npm run test:a11y           # tests/a11y.mjs + tests/pwa-shell.mjs（需先 npm run build）
+```
+
+`npm run test:a11y` 會讀取 `.output/public`，並把證據寫到 `.output/test-evidence/`（已被 `.gitignore` 的 `.output` 涵蓋，不提交）。
+
+### 預期輸出摘要（exit 0）
+
+- `typecheck`：exit 0，無 TypeScript 錯誤。
+- `build`：exit 0；Vite PWA 報告 `precache 19 entries`，且不得出現 `Duplicate precache manifest entries` 警告。
+- `test:offline`：JSON `"result": "PASS"`，`viewport: "390x844"`，`payloadFromServiceWorker: true`，四類 error 陣列皆為空。
+- `test:offline:lifecycle`（PWA_BUILD_B 指向新 build-B）：JSON `"result": "PASS"`，`updateObservation.visiblePrompt: false`，`servedBuildBThemeColor: "#172019"`，四類 error 陣列皆為空。
+- `test:a11y`：`tests/a11y.mjs` 依序輸出 14 行 `PASS`（A：axe 6 組 light/dark × 320/390/1280、對比、landmarks／accessibility tree、鍵盤焦點；B：主題 ×2；C：reduced motion；D：RWD；E：safe area），並以 `"result": "PASS"` 結束；接著 `tests/pwa-shell.mjs` 輸出 10 行 `PASS`（G manifest、F icons／head／maskable、H1 manifest、H2 SW、H4 install 觀察、H3 離線冷啟動、Pixel 7 模擬），以 `"result": "PASS"` 結束。兩者 exit 皆為 0。
+- 任一 axe critical／serious、水平溢位、目標小於 44×44、焦點環缺失、console／page／request／Service Worker 錯誤皆會 `FAIL` 並 exit 1。
+
+### 邊界
+
+- `a11y` 的 axe 以 `wcag2a/wcag2aa/wcag21a/wcag21aa/wcag22aa/best-practice` 執行；僅 critical／serious 為阻擋門檻，其餘分級列入證據 JSON。
+- 主題僅為 UI 偏好（`localStorage` key `strawalarm.theme`），不含鬧鐘資料。
+- Pixel 7 為 Playwright 裝置模擬，不等同 Android Chrome 實機安裝。
+- iPhone 安全區、iOS 加入主畫面、iOS 返回手勢、Android Chrome 安裝提示、Windows／macOS／Linux 安裝仍為 NOT_TESTED（人工項目）。
+
 ## M1 離線 payload 修復回歸（2026-12-05）
 
 ### Track A toolchain 與可重現命令
