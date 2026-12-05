@@ -1,29 +1,33 @@
 # iPhone Shortcuts 安裝／實測指南（M0 草案）
 
+> **已由 [`SHORTCUTS-SETUP.md`](SHORTCUTS-SETUP.md) 取代 Phase 1 操作步驟。** 本檔保留為早期研究紀錄。若兩者衝突，以 `SHORTCUTS-SETUP.md` 為準；本檔中「預先建立測試鬧鐘」與「先列出既有鬧鐘清單」的指示已不再適用，請勿依循。
+
 **本指南尚非可直接控制鬧鐘的成品捷徑。** M0 尚未完成；在建立/修改/刪除等操作尚未經實機及獨立審計前，不提供會觸碰真實 Clock 鬧鐘的捷徑下載物，避免誤改既有鬧鐘。
 
 ## 準備
 
 1. 記錄 iPhone 型號、iOS 完整版本、Shortcuts app 版本、地區/語言、裝置鎖定狀態。
-2. 建立只用於測試的時間提醒；先人工確認 Clock 現有鬧鐘清單並記錄數量/標籤。
-3. 不要以既有家庭、工作或睡眠鬧鐘作測試對象；不要授權任何 Shortcut 刪除「所有鬧鐘」。
-4. 截圖/錄影記錄每個 Shortcuts action 搜尋結果、action 欄位、允許鎖定時執行的設定、執行前後 Clock 狀態與回傳內容。遮蔽私人資訊。
+2. 不得預先建立任何測試鬧鐘，也不需要逐一列出既有鬧鐘；測試鬧鐘只能由 Create 步驟產生，見 `SHORTCUTS-SETUP.md`。
+3. 不要以既有家庭、工作或睡眠鬧鐘作測試對象；不要授權任何 Shortcut 刪除「所有鬧鐘」；不要修改裝置時間或時區。
+4. 截圖/錄影記錄每個 Shortcuts action 搜尋結果、action 欄位與回傳內容；只記錄本次測試標籤的結果，**不要截圖執行前後的 Clock 鬧鐘清單**。遮蔽私人資訊。
 
-## M0 逐項測試矩陣（待使用者 iPhone 操作）
+## M0 早期草案測試矩陣（僅供參考）
+
+> 本矩陣為早期草案，部分列要求「完整清單」或「前後鐘清單」，**已不適用**。Phase 1 只依 `SHORTCUTS-SETUP.md` 執行（Create／Find／Toggle，精確標籤查詢，不列舉其他鬧鐘）。Update、Disable、Delete、Repeat、鎖定畫面執行、本機檔案、回呼與冪等均屬 Phase 2，目前為 UNKNOWN／NOT_TESTED。
 
 | Case | 測試 | 通過證據 |
 |---|---|---|
-| CRUD-Create | 是否有官方 Clock action 建立唯一測試鬧鐘；標籤/週期是否準確 | Shortcut action 設定 + Clock 清單 read-back |
-| CRUD-Read | 是否可查詢/篩選鬧鐘並識別唯一 StrawAlarm 測試項 | 完整輸出 + 不匹配項未被觸碰 |
-| CRUD-Update | 改測試鬧鐘時間/標籤後讀回 | 執行前後快照及唯一匹配證據 |
-| CRUD-Disable | 只停用測試鬧鐘後讀回狀態 | 狀態變化確認 |
-| CRUD-Delete | 僅刪除明確標記的測試鬧鐘，並確認其餘項不變 | 前後鐘清單、刪除目標識別 |
+| CRUD-Create | 是否有官方 Clock action 建立唯一一次性測試鬧鐘；標籤是否精確 | Shortcut action 設定 + 精確標籤的 read-back |
+| CRUD-Read | 是否可以精確標籤查詢並識別唯一 StrawAlarm 測試項（Phase 1 只做 Find） | 精確標籤的匹配數量；不記錄其他項目 |
+| CRUD-Update | Phase 2：改測試鬧鐘時間/標籤後讀回 | UNKNOWN（未測） |
+| CRUD-Disable | Phase 2：只停用測試鬧鐘後讀回狀態（Phase 1 以 Toggle 取代） | UNKNOWN（未測） |
+| CRUD-Delete | Phase 2：僅刪除明確標記的測試鬧鐘 | UNKNOWN（未測；Phase 1 無 Delete） |
 | Repeat | 週期 recurrence 與 weekday mapping | Clock 顯示 weekday 及語系正確 |
 | Locked | 設定 allow running when locked；鎖屏觸發自動化 | 鎖屏/重鎖操作錄影、實際執行結果及提示狀態 |
 | Local data | Shortcut 讀寫測試 JSON/文字檔或 clipboard 的實際可行途徑 | 路徑/授權提示、原文 round-trip；不假設能讀 PWA IndexedDB |
 | Return | x-callback success/error/cancel 是否可回到 PWA 並取回結果 | 可重現的 callback URL query、頁面回跳及 payload |
-| Idempotency | 同一 operation ID 重複送出，不產生重複或多次 mutation | 兩次執行的操作紀錄與 Clock read-back |
-| Ownership | 未標記/非 StrawAlarm 測試鬧鐘作負向案例 | 確認任何 mutation 都被拒絕 |
+| Idempotency | Phase 2：同一 operation ID 重複送出，不產生重複或多次 mutation | UNKNOWN（未測） |
+| Ownership | 不得觸碰非 StrawAlarm 鬧鐘；所有寫入必須先確認精確所有權 | 以精確標籤拒絕不匹配的操作 |
 
 ## 安全清理
 

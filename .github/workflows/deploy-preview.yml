@@ -1,0 +1,68 @@
+# 預覽部署：只能手動觸發（workflow_dispatch），且需 repository variable DEPLOY_PREVIEW_ENABLED == 'true'。
+# 本工作流程不含任何 secret，也不會把檔案送到任何主機；只建置、上傳產物並輸出手動部署步驟。
+# 正式部署工作流程不在此範圍內，不得在此新增。
+name: Deploy preview (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or SHA to build (empty = HEAD of the branch selected in the Run workflow dropdown)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-preview:
+    name: build preview artifact
+    if: vars.DEPLOY_PREVIEW_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: preview
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
+          fetch-depth: 0              # required so the scanner sees full history
+          persist-credentials: false
+      - name: Secret-scan self-test
+        run: bash scripts/tests/secret-scan-selftest.sh
+      - name: Secret-scan tracked files and full history
+        run: bash scripts/secret-scan.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies (lockfile, no changes)
+        run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Static build
+        run: npm run build
+      - name: Upload preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: strawalarm-preview-${{ github.run_id }}
+          path: .output/public
+          if-no-files-found: error
+          retention-days: 14
+      - name: Print the manual deployment step
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          echo "### Preview artifact ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "Artifact: strawalarm-preview-${RUN_ID}" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Manual deployment step::Automatic upload is NOT configured in this workflow. Run: gh run download ${RUN_ID} -n strawalarm-preview-${RUN_ID} -D strawalarm-preview && copy the contents of ./strawalarm-preview/ to the preview host's HTTPS web root, then confirm '/' and '/manifest.webmanifest' return 200."
+
+  disabled-notice:
+    name: preview deployment disabled
+    if: vars.DEPLOY_PREVIEW_ENABLED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Explain how to enable
+        run: |
+          echo "::notice title=Preview deployment disabled::Set repository variable DEPLOY_PREVIEW_ENABLED to 'true' (Settings > Secrets and variables > Actions > Variables) to build a preview artifact. No deployment is performed by this workflow."

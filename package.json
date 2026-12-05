@@ -2,6 +2,7 @@
   "name": "strawalarm",
   "type": "module",
   "private": true,
+  "version": "0.1.0-preview.1",
   "scripts": {
     "build": "nuxt generate",
     "dev": "nuxt dev",

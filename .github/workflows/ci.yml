@@ -1,0 +1,94 @@
+# CI：typecheck → build；secret-scan 與 pwa-smoke 佔位。
+# 權限最小化：只讀取 repository 內容。不使用任何 secrets。
+name: CI
+
+on:
+  push:
+    branches: [main, 'wt/**']
+  pull_request:
+    branches: [main, 'wt/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies (lockfile, no changes)
+        run: npm ci
+      - name: Type check
+        run: npm run typecheck
+
+  build:
+    name: build
+    needs: typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies (lockfile, no changes)
+        run: npm ci
+      - name: Static build
+        run: npm run build
+      - name: Upload static output
+        uses: actions/upload-artifact@v4
+        with:
+          name: strawalarm-public-${{ github.sha }}
+          path: .output/public
+          if-no-files-found: error
+          retention-days: 14
+
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # fetch-depth 0 is required so the scanner sees the full history (git rev-list --all).
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scanner self-test (positive and negative cases)
+        run: bash scripts/tests/secret-scan-selftest.sh
+      - name: Scan tracked files and full git history (no network)
+        run: bash scripts/secret-scan.sh
+
+  pwa-smoke:
+    name: pwa-smoke (placeholder)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect tests directory
+        id: detect
+        run: |
+          if [ -d tests ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Skipped — no tests/ directory on this branch
+        if: steps.detect.outputs.present == 'false'
+        run: |
+          echo "::notice title=pwa-smoke skipped::No tests/ directory exists yet. PWA smoke tests are not configured; this job is a placeholder and verifies nothing about PWA behaviour."
+      - name: tests/ exists but the runner is not wired up
+        if: steps.detect.outputs.present == 'true'
+        run: |
+          echo "::error title=pwa-smoke not configured::tests/ exists but the pwa-smoke runner is not wired into this workflow. Add the runner here before merging tests."
+          exit 1

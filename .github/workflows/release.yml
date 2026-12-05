@@ -1,0 +1,124 @@
+# Release：版本標籤。預覽 vX.Y.Z-preview.N 標記為 Pre-release；正式 vX.Y.Z 需 repository variable PRODUCTION_GATE_ACCEPTED=true。
+# 兩個 job：build 只有 contents: read（無寫入權限）；publish 只在 build 成功後以 contents: write 建立 GitHub Release。
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: verify, scan and build release assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0              # required so the scanner sees full history
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Validate tag format, package version and release policy
+        shell: bash
+        env:
+          PRODUCTION_GATE_ACCEPTED: ${{ vars.PRODUCTION_GATE_ACCEPTED }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "v$version" ]; then
+            echo "::error title=Tag mismatch::tag '$tag' does not match package.json version 'v$version'"
+            exit 1
+          fi
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]; then
+            echo "Release kind: preview (will be marked Pre-release)"
+          elif [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            if [ "${PRODUCTION_GATE_ACCEPTED:-}" != "true" ]; then
+              echo "::error title=Production release blocked::'$tag' is a production tag, but repository variable PRODUCTION_GATE_ACCEPTED is not 'true'. No gate PASS is recorded; see docs/RELEASE.md."
+              exit 1
+            fi
+            echo "Release kind: production"
+          else
+            echo "::error title=Unsupported tag::'$tag' is neither vX.Y.Z-preview.N nor vX.Y.Z"
+            exit 1
+          fi
+
+      - name: Secret-scan self-test
+        run: bash scripts/tests/secret-scan-selftest.sh
+      - name: Secret-scan tracked files and full history
+        run: bash scripts/secret-scan.sh
+
+      - name: Install dependencies (lockfile, no changes)
+        run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Static build
+        run: npm run build
+
+      - name: Package static output, checksum and release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          archive="strawalarm-${version}-static.tar.gz"
+          tar -C .output/public -czf "$archive" .
+          sha256sum "$archive" > "$archive.sha256"
+          awk -v v="$version" 'index($0, "## [" v "]") == 1 { p = 1; next } p && /^## \[/ { exit } p' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error title=Missing changelog section::CHANGELOG.md has no section '## [$version]'"
+            exit 1
+          fi
+          ls -l "$archive" "$archive.sha256" release-notes.md
+
+      - name: Upload release assets for the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            strawalarm-*-static.tar.gz
+            strawalarm-*-static.tar.gz.sha256
+            release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Preview tags use the 'preview' environment; production tags use 'production'.
+    # Configure required reviewers on 'production' in repository settings.
+    environment: ${{ contains(github.ref_name, '-preview') && 'preview' || 'production' }}
+    permissions:
+      contents: write            # required only to create the GitHub Release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}   # no checkout in this job; gh needs the target repo
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            --title "StrawAlarm $TAG" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            "${flags[@]}" \
+            strawalarm-*-static.tar.gz \
+            strawalarm-*-static.tar.gz.sha256
