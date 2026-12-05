@@ -47,7 +47,7 @@ jobs:
       - name: Static build
         run: npm run build
       - name: Upload static output
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: strawalarm-public-${{ github.sha }}
           path: .output/public
