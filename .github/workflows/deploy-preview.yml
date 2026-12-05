@@ -32,7 +32,7 @@ jobs:
         run: bash scripts/tests/secret-scan-selftest.sh
       - name: Secret-scan tracked files and full history
         run: bash scripts/secret-scan.sh
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
